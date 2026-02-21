@@ -1,6 +1,9 @@
-# RKE Cluster Setup with Ansible
+# RKE2 Cluster Setup with Ansible
 
-Ansible automation to provision a two-node [RKE](https://github.com/rancher/rke) (Rancher Kubernetes Engine) cluster.
+Ansible automation to provision a two-node [RKE2](https://github.com/rancher/rke2) (Rancher Kubernetes Engine 2) cluster.
+Compatible with **Rancher v2.13.2** (Kubernetes v1.32+).
+
+> Migrated from RKE1 (EOL July 2025). RKE2 bundles its own containerd — no Docker installation required.
 
 | Role | IP |
 |---|---|
@@ -18,31 +21,32 @@ Ansible automation to provision a two-node [RKE](https://github.com/rancher/rke)
 
 ### On the nodes
 - Ubuntu 24.04 LTS (Noble) — aarch64 or amd64
-- Outbound internet access (to pull Docker images and GitHub binaries)
+- Outbound internet access (to pull RKE2 install script and images)
 
 ---
 
 ## Project Structure
 
 ```
-rke-setup/
-├── ansible.cfg                        # Ansible defaults
-├── site.yml                           # Main playbook entry point
+rke-updated/
+├── ansible.cfg                          # Ansible defaults
+├── site.yml                             # Main playbook entry point (3 plays)
 ├── .gitignore
 ├── inventory/
-│   └── hosts.ini                      # Node IPs and groups
+│   └── hosts.ini                        # Node IPs and groups
 ├── group_vars/
-│   └── all.yml                        # Tunable variables (versions, etc.)
+│   └── all.yml                          # Tunable variables (versions, CIDRs, etc.)
 └── roles/
     ├── prerequisites/
-    │   └── tasks/main.yml             # Kernel modules, sysctl, swap disable
-    ├── docker/
-    │   ├── tasks/main.yml             # Docker CE install (pinned to 26.x)
-    │   └── handlers/main.yml          # Restart Docker on config change
-    └── rke/
-        ├── tasks/main.yml             # RKE binary, cluster bootstrap, kubectl
+    │   └── tasks/main.yml               # Kernel modules, sysctl, swap disable
+    ├── rke2_server/
+    │   ├── tasks/main.yml               # RKE2 server install, start, kubeconfig
+    │   └── templates/
+    │       └── config.yaml.j2           # /etc/rancher/rke2/config.yaml (server)
+    └── rke2_agent/
+        ├── tasks/main.yml               # RKE2 agent install and join
         └── templates/
-            └── cluster.yml.j2         # RKE cluster manifest (Jinja2)
+            └── config.yaml.j2           # /etc/rancher/rke2/config.yaml (agent)
 ```
 
 ---
@@ -53,13 +57,14 @@ All tunables are in [group_vars/all.yml](group_vars/all.yml):
 
 | Variable | Default | Description |
 |---|---|---|
-| `rke_user` | `ngadmin` | SSH user on all nodes |
-| `rke_version` | `v1.5.10` | RKE binary version |
-| `kubernetes_version` | `v1.28.10-rancher1-1` | K8s version deployed by RKE |
-| `network_plugin` | `canal` | CNI plugin (`canal`, `flannel`, `calico`) |
-| `cluster_name` | `rke-cluster` | Cluster display name |
-| `docker_version_string` | `5:26.1.4-...` | Pinned Docker CE version |
-| `rke_cluster_dir` | `/home/ngadmin/rke` | Working directory on master |
+| `rke2_user` | `ngadmin` | SSH user on all nodes |
+| `rke2_version` | `v1.32.6+rke2r1` | RKE2 version (sets Kubernetes version) |
+| `network_plugin` | `canal` | CNI plugin (`canal`, `calico`, `cilium`) |
+| `cluster_name` | `rke2-cluster` | Cluster display name |
+| `cluster_cidr` | `10.42.0.0/16` | Pod network CIDR |
+| `service_cidr` | `10.43.0.0/16` | Service network CIDR |
+| `rke2_config_dir` | `/etc/rancher/rke2` | RKE2 config directory on nodes |
+| `rke2_data_dir` | `/var/lib/rancher/rke2` | RKE2 data directory on nodes |
 
 To add or remove nodes, edit [inventory/hosts.ini](inventory/hosts.ini) and re-run the playbook.
 
@@ -72,7 +77,7 @@ To add or remove nodes, edit [inventory/hosts.ini](inventory/hosts.ini) and re-r
 pip3 install ansible
 
 # Verify SSH connectivity
-ansible rke_nodes -m ping
+ansible rke2_nodes -m ping
 
 # Dry-run (no changes applied)
 ansible-playbook site.yml --check
@@ -81,7 +86,8 @@ ansible-playbook site.yml --check
 ansible-playbook site.yml
 ```
 
-After a successful run, `kubectl` is configured on the master at `~ngadmin/.kube/config`.
+After a successful run, `kubectl` is configured on the master at `~ngadmin/.kube/config`
+and the RKE2 kubectl binary is available at `/var/lib/rancher/rke2/bin/kubectl`.
 
 ```bash
 # Verify from the master node
@@ -92,33 +98,46 @@ ssh ngadmin@192.168.64.2 kubectl get nodes
 
 ## What Gets Installed
 
-### On all nodes (`prerequisites` + `docker` roles)
-- Required packages: `nfs-common`, `open-iscsi`, `curl`, etc.
-- Kernel modules: `br_netfilter`, `overlay`, `ip_conntrack` (persisted via `/etc/modules-load.d/`)
-- sysctl tuning for Kubernetes networking
+### On all nodes (`prerequisites` role)
+- Required packages: `nfs-common`, `open-iscsi`, `iptables`, `curl`, etc.
+- Kernel modules: `br_netfilter`, `overlay`, `nf_conntrack` (persisted via `/etc/modules-load.d/rke2.conf`)
+- sysctl tuning for Kubernetes networking (`/etc/sysctl.d/rke2.conf`)
 - Swap disabled permanently
-- Docker CE `26.1.4` (pinned and held — see compatibility note below)
 
-### On the master only (`rke` role)
-- `kubectl` (matching the K8s version)
-- `rke` binary (architecture-aware: `amd64` or `arm64`)
-- SSH key pair generated on master and distributed to all nodes
-- `cluster.yml` rendered from template and `rke up` executed
+### On the master only (`rke2_server` role)
+- RKE2 server binary installed via official install script
+- `/etc/rancher/rke2/config.yaml` rendered from template
+- `rke2-server` systemd service enabled and started
+- Node join token read from `/var/lib/rancher/rke2/server/node-token`
 - `~/.kube/config` configured for `ngadmin`
+- RKE2 bin directory added to `PATH`
+
+### On workers (`rke2_agent` role)
+- RKE2 agent binary installed via official install script
+- `/etc/rancher/rke2/config.yaml` rendered with server address and join token
+- `rke2-agent` systemd service enabled and started
 
 ---
 
-## Compatibility Notes
+## How the Node Join Token Is Shared
 
-### Docker version pinned to 26.x
+The `rke2_server` role reads the token from the master and stores it as an Ansible host
+fact (`rke2_node_token`). The `rke2_agent` role retrieves it via `hostvars` in the agent
+config template — no manual token copying required.
 
-RKE v1.5.x embeds a Docker API **1.41** client. Docker **27+** raised the minimum accepted client API to **1.44**, making it incompatible with RKE v1.5.x. Ubuntu 24.04 (Noble) only ships Docker 26.x as the oldest available version, so Docker is pinned to `26.1.4` and the `--ignore-docker-version` flag is passed to `rke up` (RKE's own whitelist caps at 25.x, but the actual API interaction works fine).
+---
 
-If you switch to an OS that ships Docker 20.10.x or 24.x (e.g. Ubuntu 22.04), remove `--ignore-docker-version` and update `docker_version_string` accordingly.
+## Key Differences from RKE1
 
-### Architecture detection
-
-Both the Docker repository URL and the RKE/kubectl binaries are selected dynamically based on `ansible_architecture` (`aarch64` → `arm64`, `x86_64` → `amd64`). No manual changes needed when running on either platform.
+| | RKE1 (old) | RKE2 (this repo) |
+|---|---|---|
+| Container runtime | Docker CE (separate install) | Bundled containerd |
+| Kubernetes | v1.28.10 | v1.32.x |
+| Rancher support | EOL — unsupported in Rancher v2.12+ | Supported in Rancher v2.13.2 |
+| Install method | `rke up` | systemd services via install script |
+| Kubeconfig location | `~/rke/kube_config_cluster.yml` | `/etc/rancher/rke2/rke2.yaml` |
+| API server port | 6443 | 6443 |
+| Agent join port | N/A | 9345 |
 
 ---
 
@@ -128,8 +147,7 @@ The following files are excluded from version control via `.gitignore`:
 
 | File | Contains |
 |---|---|
-| `kube_config_cluster.yml` | Cluster admin kubeconfig (credentials) |
-| `cluster.rkestate` | Full cluster state including TLS certificates |
+| `rke2.yaml` / `*.kubeconfig` | Cluster admin kubeconfig (credentials) |
 | `.vault_pass*` | Ansible vault password files |
 | `secrets.yml` / `vault.yml` | Secret variable files |
 

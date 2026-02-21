@@ -1,16 +1,24 @@
 ---
-# Play 1 – Apply prerequisites and Docker on ALL nodes
-- name: Prepare all RKE nodes
-  hosts: rke_nodes
+# Play 1 – Apply prerequisites on ALL nodes (no Docker; RKE2 bundles containerd)
+- name: Prepare all RKE2 nodes
+  hosts: rke2_nodes
   gather_facts: yes
   become: yes
   roles:
     - prerequisites
-    - docker
 
-# Play 2 – Install RKE and bootstrap cluster from master only
-- name: Bootstrap RKE cluster
+# Play 2 – Install and start RKE2 server on master; emits node token as host fact
+- name: Bootstrap RKE2 server
   hosts: master
   gather_facts: yes
+  become: yes
   roles:
-    - rke
+    - rke2_server
+
+# Play 3 – Install and join RKE2 agents on workers (uses token from Play 2 via hostvars)
+- name: Join RKE2 agents
+  hosts: workers
+  gather_facts: yes
+  become: yes
+  roles:
+    - rke2_agent

@@ -1,30 +1,23 @@
 ---
 # SSH user on all nodes
-rke_user: ngadmin
+rke2_user: ngadmin
 
-# Local SSH key for Ansible and for RKE inter-node access
+# Local SSH key for Ansible
 ssh_key_path: ~/.ssh/id_ed25519
 
-# Docker version to install.
-# RKE v1.5.x uses Docker API 1.41 internally; Docker 27+ requires minimum API 1.44.
-# Docker 26.x is the last version that accepts API 1.41 clients on Ubuntu Noble.
-docker_version_string: "5:26.1.4-1~ubuntu.24.04~noble"
-docker_cli_version_string: "5:26.1.4-1~ubuntu.24.04~noble"
-containerd_version_string: "1.7.24-1"
+# RKE2 version — Kubernetes v1.32.x, supported by Rancher v2.13.2
+# RKE2 bundles its own containerd; no Docker installation required.
+# See: https://github.com/rancher/rke2/releases
+rke2_version: "v1.32.6+rke2r1"
 
-# RKE version to download
-rke_version: "v1.5.10"
-# rke_binary_url is set dynamically per-host in the rke role based on ansible_architecture
+# RKE2 paths (defaults, change only if needed)
+rke2_config_dir: "/etc/rancher/rke2"
+rke2_data_dir: "/var/lib/rancher/rke2"
 
-# RKE install directory on master
-rke_install_dir: "/usr/local/bin"
-rke_cluster_dir: "/home/{{ rke_user }}/rke"
-
-# Kubernetes version (must be supported by chosen RKE version)
-kubernetes_version: "v1.28.10-rancher1-1"
-
-# Network plugin: canal, flannel, calico, weave
+# Network plugin: canal, calico, cilium
 network_plugin: "canal"
 
-# Cluster name
-cluster_name: "rke-cluster"
+# Cluster settings
+cluster_name: "rke2-cluster"
+cluster_cidr: "10.42.0.0/16"
+service_cidr: "10.43.0.0/16"
