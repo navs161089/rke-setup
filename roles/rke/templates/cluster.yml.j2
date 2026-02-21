@@ -1,0 +1,52 @@
+---
+cluster_name: {{ cluster_name }}
+kubernetes_version: {{ kubernetes_version }}
+
+nodes:
+{% for host in groups['master'] %}
+  - address: {{ host }}
+    user: {{ rke_user }}
+    role:
+      - controlplane
+      - etcd
+{% endfor %}
+{% for host in groups['workers'] %}
+  - address: {{ host }}
+    user: {{ rke_user }}
+    role:
+      - worker
+{% endfor %}
+
+network:
+  plugin: {{ network_plugin }}
+
+services:
+  etcd:
+    backup_config:
+      enabled: true
+      interval_hours: 12
+      retention: 6
+      safe_timestamp: false
+  kubelet:
+    fail_swap_on: false
+
+ingress:
+  provider: nginx
+
+authentication:
+  strategy: x509
+
+authorization:
+  mode: rbac
+
+monitoring:
+  provider: metrics-server
+
+ssh_key_path: /home/{{ rke_user }}/.ssh/id_rsa
+ssh_agent_auth: false
+
+# Uncomment to use a private registry
+# private_registries:
+#   - url: registry.example.com
+#     user: reg_user
+#     password: reg_password

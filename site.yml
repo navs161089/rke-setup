@@ -1,0 +1,16 @@
+---
+# Play 1 – Apply prerequisites and Docker on ALL nodes
+- name: Prepare all RKE nodes
+  hosts: rke_nodes
+  gather_facts: yes
+  become: yes
+  roles:
+    - prerequisites
+    - docker
+
+# Play 2 – Install RKE and bootstrap cluster from master only
+- name: Bootstrap RKE cluster
+  hosts: master
+  gather_facts: yes
+  roles:
+    - rke

@@ -1,0 +1,30 @@
+---
+# SSH user on all nodes
+rke_user: ngadmin
+
+# Local SSH key for Ansible and for RKE inter-node access
+ssh_key_path: ~/.ssh/id_ed25519
+
+# Docker version to install.
+# RKE v1.5.x uses Docker API 1.41 internally; Docker 27+ requires minimum API 1.44.
+# Docker 26.x is the last version that accepts API 1.41 clients on Ubuntu Noble.
+docker_version_string: "5:26.1.4-1~ubuntu.24.04~noble"
+docker_cli_version_string: "5:26.1.4-1~ubuntu.24.04~noble"
+containerd_version_string: "1.7.24-1"
+
+# RKE version to download
+rke_version: "v1.5.10"
+# rke_binary_url is set dynamically per-host in the rke role based on ansible_architecture
+
+# RKE install directory on master
+rke_install_dir: "/usr/local/bin"
+rke_cluster_dir: "/home/{{ rke_user }}/rke"
+
+# Kubernetes version (must be supported by chosen RKE version)
+kubernetes_version: "v1.28.10-rancher1-1"
+
+# Network plugin: canal, flannel, calico, weave
+network_plugin: "canal"
+
+# Cluster name
+cluster_name: "rke-cluster"

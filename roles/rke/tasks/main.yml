@@ -1,0 +1,119 @@
+---
+# ── Resolve architecture strings ───────────────────────────────────────────────
+- name: Set architecture-specific variables
+  set_fact:
+    go_arch: "{{ 'arm64' if ansible_architecture == 'aarch64' else 'amd64' }}"
+    rke_arch: "{{ 'arm64' if ansible_architecture == 'aarch64' else 'amd64' }}"
+
+# ── Install kubectl ────────────────────────────────────────────────────────────
+- name: Download kubectl
+  get_url:
+    url: "https://dl.k8s.io/release/{{ kubernetes_version | regex_replace('-rancher.*$', '') }}/bin/linux/{{ go_arch }}/kubectl"
+    dest: /usr/local/bin/kubectl
+    mode: '0755'
+  become: yes
+
+# ── Download RKE binary ────────────────────────────────────────────────────────
+- name: Download RKE binary
+  get_url:
+    url: "https://github.com/rancher/rke/releases/download/{{ rke_version }}/rke_linux-{{ rke_arch }}"
+    dest: "{{ rke_install_dir }}/rke"
+    mode: '0755'
+  become: yes
+
+# ── Prepare cluster directory ──────────────────────────────────────────────────
+- name: Create RKE working directory
+  file:
+    path: "{{ rke_cluster_dir }}"
+    state: directory
+    owner: "{{ rke_user }}"
+    group: "{{ rke_user }}"
+    mode: '0755'
+  become: yes
+
+# ── Ensure SSH key pair exists on master for inter-node access ─────────────────
+- name: Check for existing SSH key on master
+  stat:
+    path: "/home/{{ rke_user }}/.ssh/id_rsa"
+  register: master_ssh_key
+
+- name: Generate SSH key on master (if missing)
+  command: ssh-keygen -t rsa -b 4096 -N '' -f /home/{{ rke_user }}/.ssh/id_rsa
+  become: yes
+  become_user: "{{ rke_user }}"
+  when: not master_ssh_key.stat.exists
+
+- name: Fetch master public key
+  slurp:
+    src: "/home/{{ rke_user }}/.ssh/id_rsa.pub"
+  register: master_pubkey
+
+# ── Distribute master public key to all RKE nodes ─────────────────────────────
+- name: Authorize master SSH key on all nodes
+  authorized_key:
+    user: "{{ rke_user }}"
+    key: "{{ master_pubkey.content | b64decode }}"
+    state: present
+  delegate_to: "{{ item }}"
+  loop: "{{ groups['rke_nodes'] }}"
+  become: yes
+
+# ── Render cluster.yml ─────────────────────────────────────────────────────────
+- name: Render cluster.yml from template
+  template:
+    src: cluster.yml.j2
+    dest: "{{ rke_cluster_dir }}/cluster.yml"
+    owner: "{{ rke_user }}"
+    group: "{{ rke_user }}"
+    mode: '0600'
+
+# ── Run RKE up ────────────────────────────────────────────────────────────────
+- name: Bootstrap the RKE cluster (rke up)
+  # --ignore-docker-version: Docker 26.x is not on RKE's whitelist (max 25.x) but
+  # is API-compatible with RKE v1.5.x. Ubuntu Noble 24.04 only ships Docker 26+.
+  command: rke up --config {{ rke_cluster_dir }}/cluster.yml --ignore-docker-version
+  args:
+    chdir: "{{ rke_cluster_dir }}"
+  become: yes
+  become_user: "{{ rke_user }}"
+  register: rke_up_result
+  changed_when: "'Finished building Kubernetes cluster' in rke_up_result.stdout"
+
+- name: Show rke up output
+  debug:
+    var: rke_up_result.stdout_lines
+
+# ── Configure kubectl on master ────────────────────────────────────────────────
+- name: Create .kube directory for rke_user
+  file:
+    path: "/home/{{ rke_user }}/.kube"
+    state: directory
+    owner: "{{ rke_user }}"
+    group: "{{ rke_user }}"
+    mode: '0755'
+  become: yes
+
+- name: Copy kube_config_cluster.yml to ~/.kube/config
+  copy:
+    src: "{{ rke_cluster_dir }}/kube_config_cluster.yml"
+    dest: "/home/{{ rke_user }}/.kube/config"
+    owner: "{{ rke_user }}"
+    group: "{{ rke_user }}"
+    mode: '0600'
+    remote_src: yes
+  become: yes
+
+- name: Verify cluster is reachable
+  command: kubectl get nodes
+  become: yes
+  become_user: "{{ rke_user }}"
+  environment:
+    KUBECONFIG: "/home/{{ rke_user }}/.kube/config"
+  register: kubectl_nodes
+  retries: 5
+  delay: 15
+  until: kubectl_nodes.rc == 0
+
+- name: Show cluster nodes
+  debug:
+    var: kubectl_nodes.stdout_lines
